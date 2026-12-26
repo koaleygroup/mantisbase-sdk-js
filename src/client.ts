@@ -1,0 +1,663 @@
+import { AsyncAuthStore, BaseAuthStore, LocalAuthStore, decodeJwt } from "./auth-store.js";
+import { ClientResponseError } from "./errors.js";
+import type {
+  AuthTokenPayload,
+  EntityListPage,
+  EntityRecord,
+  HealthResponse,
+  ListOptions,
+  SendOptions,
+} from "./types.js";
+
+export type FetchLike = typeof fetch;
+
+export interface ClientOptions {
+  fetch?: FetchLike;
+  authStore?: BaseAuthStore;
+  timeoutMs?: number;
+}
+
+function defaultStore(): BaseAuthStore {
+  try {
+    if (typeof localStorage !== "undefined") return new LocalAuthStore();
+  } catch {
+    /* node */
+  }
+  return new BaseAuthStore();
+}
+
+export class MantisBase {
+  baseUrl: string;
+  authStore: BaseAuthStore;
+  private fetchImpl: FetchLike;
+  private timeoutMs: number;
+  private sse: EventSource | null = null;
+  private sseClientId = "";
+  private sseHandlers = new Map<string, Set<(e: unknown) => void>>();
+
+  constructor(baseUrl = "http://localhost:7070", authStoreOrOpts?: BaseAuthStore | ClientOptions, maybeOpts?: ClientOptions) {
+    this.baseUrl = baseUrl.replace(/\/$/, "");
+    const opts: ClientOptions =
+      authStoreOrOpts instanceof BaseAuthStore
+        ? { ...(maybeOpts || {}), authStore: authStoreOrOpts }
+        : authStoreOrOpts || {};
+    this.authStore = opts.authStore || defaultStore();
+    this.fetchImpl = opts.fetch || fetch.bind(globalThis);
+    this.timeoutMs = opts.timeoutMs ?? 30000;
+  }
+
+  apiUrl(path: string): string {
+    if (path.startsWith("http://") || path.startsWith("https://")) return path;
+    const p = path.startsWith("/") ? path : `/${path}`;
+    if (p.startsWith("/api/v1")) return `${this.baseUrl}${p}`;
+    return `${this.baseUrl}/api/v1${p}`;
+  }
+
+  async health(): Promise<HealthResponse> {
+    return this.send<HealthResponse>("GET", "/health", { raw: true });
+  }
+
+  async metrics(): Promise<string> {
+    return this.send<string>("GET", "/metrics", { raw: true });
+  }
+
+  auth(entity?: string): AuthService {
+    return new AuthService(this, entity);
+  }
+
+  get admins(): AdminService {
+    return new AdminService(this);
+  }
+
+  entity(name: string): EntityService {
+    return new EntityService(this, name);
+  }
+
+  get schemas(): SchemaService {
+    return new SchemaService(this);
+  }
+
+  get files(): FileService {
+    return new FileService(this);
+  }
+
+  get realtime(): RealtimeService {
+    return new RealtimeService(this);
+  }
+
+  get sys(): SysService {
+    return new SysService(this);
+  }
+
+  async send<T = unknown>(method: string, path: string, opts: SendOptions = {}): Promise<T> {
+    const url = new URL(this.apiUrl(path));
+    if (opts.query) {
+      for (const [k, v] of Object.entries(opts.query)) {
+        if (v === undefined) continue;
+        url.searchParams.set(k, String(v));
+      }
+    }
+
+    const headers: Record<string, string> = { ...(opts.headers || {}) };
+    if (this.authStore.token && !headers.Authorization) {
+      headers.Authorization = `Bearer ${this.authStore.token}`;
+    }
+
+    let body: BodyInit | undefined;
+    if (opts.form) {
+      body = opts.form;
+    } else if (opts.body !== undefined) {
+      headers["Content-Type"] = headers["Content-Type"] || "application/json";
+      body = JSON.stringify(opts.body);
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
+    if (opts.signal) {
+      if (opts.signal.aborted) ctrl.abort();
+      else opts.signal.addEventListener("abort", () => ctrl.abort(), { once: true });
+    }
+
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url.toString(), {
+        method,
+        headers,
+        body,
+        signal: ctrl.signal,
+        credentials: "include",
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      const e = err instanceof Error ? err : new Error(String(err));
+      throw new ClientResponseError({
+        url: url.toString(),
+        status: 0,
+        isAbort: e.name === "AbortError",
+        originalError: e,
+        message: e.message,
+      });
+    }
+    clearTimeout(timer);
+
+    const ctype = res.headers.get("content-type") || "";
+    let parsed: unknown = null;
+    if (ctype.includes("application/json")) {
+      parsed = await res.json().catch(() => null);
+    } else if (res.status !== 204) {
+      parsed = await res.text();
+    }
+
+    if (!res.ok) {
+      throw new ClientResponseError({
+        url: url.toString(),
+        status: res.status,
+        response: parsed,
+        message: errorMessage(parsed, res.status),
+      });
+    }
+
+    if (opts.raw) return parsed as T;
+    if (parsed && typeof parsed === "object" && "data" in (parsed as object) && "status" in (parsed as object)) {
+      return (parsed as { data: T }).data;
+    }
+    return parsed as T;
+  }
+
+  fileUrl(entity: string, filename: string): string {
+    return this.apiUrl(`/files/${encodeURIComponent(entity)}/${encodeURIComponent(filename)}`);
+  }
+
+  subscribe(topic: string, cb: (e: unknown) => void): () => void {
+    if (!this.sseHandlers.has(topic)) this.sseHandlers.set(topic, new Set());
+    this.sseHandlers.get(topic)!.add(cb);
+    void this.ensureSse();
+    return () => this.unsubscribe(topic, cb);
+  }
+
+  unsubscribe(topic?: string, cb?: (e: unknown) => void): void {
+    if (!topic) {
+      this.sseHandlers.clear();
+    } else if (cb) {
+      this.sseHandlers.get(topic)?.delete(cb);
+    } else {
+      this.sseHandlers.delete(topic);
+    }
+    void this.syncSseTopics();
+  }
+
+  private async ensureSse(): Promise<void> {
+    if (this.sse) {
+      await this.syncSseTopics();
+      return;
+    }
+    const topics = [...this.sseHandlers.keys()].filter((t) => t !== "*");
+    const qs = new URLSearchParams();
+    if (topics.length) qs.set("topics", topics.join(","));
+    if (this.authStore.token) qs.set("token", this.authStore.token);
+    const url = `${this.apiUrl("/realtime")}${qs.toString() ? `?${qs}` : ""}`;
+
+    if (typeof EventSource !== "undefined") {
+      this.sse = new EventSource(url);
+      this.sse.addEventListener("connected", (ev) => this.onSse("connected", parseEvent(ev)));
+      this.sse.addEventListener("change", (ev) => this.onSse("change", parseEvent(ev)));
+      this.sse.addEventListener("message", (ev) => this.onSse("message", parseEvent(ev)));
+      return;
+    }
+
+    const headers: Record<string, string> = {};
+    if (this.authStore.token) headers.Authorization = `Bearer ${this.authStore.token}`;
+    const res = await this.fetchImpl(url, { headers });
+    if (!res.ok || !res.body) {
+      throw new ClientResponseError({ url, status: res.status, message: "SSE connection failed" });
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    void (async () => {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) >= 0) {
+          const chunk = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          let event = "message";
+          const dataLines: string[] = [];
+          for (const line of chunk.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          const raw = dataLines.join("\n");
+          let data: unknown = raw;
+          try {
+            data = JSON.parse(raw);
+          } catch {
+            /* keep string */
+          }
+          this.onSse(event, data);
+        }
+      }
+    })();
+    this.sse = { close: () => reader.cancel() } as unknown as EventSource;
+  }
+
+  private onSse(event: string, data: unknown): void {
+    if (event === "connected") {
+      this.sseClientId = String((data as { client_id?: string }).client_id || "");
+    }
+    this.dispatch("*", data);
+    for (const topic of this.sseHandlers.keys()) this.dispatch(topic, data);
+    const rec = data as { entity?: string; topic?: string };
+    if (rec?.entity) this.dispatch(rec.entity, data);
+    if (rec?.topic) this.dispatch(rec.topic, data);
+  }
+
+  private async syncSseTopics(): Promise<void> {
+    if (!this.sse || !this.sseClientId) return;
+    const topics = [...this.sseHandlers.keys()].filter((t) => t !== "*");
+    await this.send("POST", "/realtime", {
+      body: { client_id: this.sseClientId, topics, token: this.authStore.token || undefined },
+    });
+  }
+
+  private dispatch(topic: string, data: unknown): void {
+    const set = this.sseHandlers.get(topic);
+    if (!set) return;
+    for (const cb of set) cb(data);
+  }
+
+  closeRealtime(): void {
+    this.sse?.close();
+    this.sse = null;
+    this.sseClientId = "";
+  }
+}
+
+function parseEvent(ev: Event): unknown {
+  const data = (ev as MessageEvent).data;
+  if (typeof data !== "string") return data;
+  try {
+    return JSON.parse(data);
+  } catch {
+    return data;
+  }
+}
+
+function errorMessage(parsed: unknown, status: number): string {
+  if (parsed && typeof parsed === "object" && "error" in parsed) {
+    const err = (parsed as { error?: unknown }).error;
+    if (typeof err === "string" && err) return err;
+  }
+  return `Request failed with status ${status}`;
+}
+
+export class AuthService {
+  constructor(private client: MantisBase, private entityName?: string) {}
+
+  private entity(): string {
+    if (!this.entityName) throw new ClientResponseError({ message: "auth entity name is required" });
+    return this.entityName;
+  }
+
+  verify() {
+    return this.client.send("GET", "/auth/verify");
+  }
+
+  methods() {
+    return this.client.send("GET", `/auth/${this.entity()}/methods`);
+  }
+
+  async login(identity: string, password: string): Promise<AuthTokenPayload> {
+    const data = await this.client.send<AuthTokenPayload>("POST", `/auth/${this.entity()}/login`, {
+      body: { identity, password },
+    });
+    this.client.authStore.save(data.token, data.user);
+    return data;
+  }
+
+  authWithPassword(identity: string, password: string) {
+    return this.login(identity, password);
+  }
+
+  requestOtp(email: string) {
+    return this.client.send("POST", `/auth/${this.entity()}/otp/request`, { body: { email } });
+  }
+
+  async loginWithOtp(email: string, otp: string): Promise<AuthTokenPayload> {
+    const data = await this.client.send<AuthTokenPayload>("POST", `/auth/${this.entity()}/otp/login`, {
+      body: { email, otp },
+    });
+    this.client.authStore.save(data.token, data.user);
+    return data;
+  }
+
+  requestVerification(email: string) {
+    return this.client.send("POST", `/auth/${this.entity()}/verify-email/request`, { body: { email } });
+  }
+
+  confirmVerification(token: string) {
+    return this.client.send("POST", `/auth/${this.entity()}/verify-email`, { body: { token } });
+  }
+
+  requestPasswordReset(email: string) {
+    return this.client.send("POST", `/auth/${this.entity()}/password-reset/request`, { body: { email } });
+  }
+
+  confirmPasswordReset(token: string, password: string) {
+    return this.client.send("POST", `/auth/${this.entity()}/password-reset`, { body: { token, password } });
+  }
+
+  async refresh(): Promise<AuthTokenPayload> {
+    const data = await this.client.send<AuthTokenPayload>("POST", `/auth/${this.entity()}/refresh`);
+    this.client.authStore.save(data.token, data.user ?? this.client.authStore.record);
+    return data;
+  }
+
+  async logout() {
+    try {
+      await this.client.send("POST", `/auth/${this.entity()}/logout`);
+    } finally {
+      this.client.authStore.clear();
+    }
+  }
+
+  listApiKeys() {
+    return this.client.send("GET", `/auth/${this.entity()}/api-keys`);
+  }
+
+  createApiKey(body: Record<string, unknown>) {
+    return this.client.send("POST", `/auth/${this.entity()}/api-keys`, { body });
+  }
+
+  deleteApiKey(id: string) {
+    return this.client.send("DELETE", `/auth/${this.entity()}/api-keys/${id}`);
+  }
+
+  oauthAuthorizeUrl(provider: string, redirect?: string) {
+    const url = new URL(this.client.apiUrl(`/auth/${this.entity()}/oauth/authorize/${provider}`));
+    if (redirect) url.searchParams.set("redirect", redirect);
+    return url.toString();
+  }
+
+  oauthProviders() {
+    return this.client.send("GET", `/auth/${this.entity()}/oauth/providers`);
+  }
+
+  oauthAccounts() {
+    return this.client.send("GET", `/auth/${this.entity()}/oauth/accounts`);
+  }
+
+  oauthLink(provider: string) {
+    return this.client.send("POST", `/auth/${this.entity()}/oauth/link/${provider}`);
+  }
+
+  oauthUnlink(provider: string) {
+    return this.client.send("DELETE", `/auth/${this.entity()}/oauth/link/${provider}`);
+  }
+}
+
+export class AdminService {
+  constructor(private client: MantisBase) {}
+
+  async login(identity: string, password: string): Promise<AuthTokenPayload> {
+    const data = await this.client.send<AuthTokenPayload>("POST", "/sys/admins/login", {
+      body: { identity, password },
+    });
+    this.client.authStore.save(data.token, data.user);
+    return data;
+  }
+
+  authWithPassword(identity: string, password: string) {
+    return this.login(identity, password);
+  }
+
+  async refresh() {
+    const data = await this.client.send<AuthTokenPayload>("POST", "/sys/admins/refresh");
+    this.client.authStore.save(data.token, data.user ?? this.client.authStore.record);
+    return data;
+  }
+
+  async logout() {
+    try {
+      await this.client.send("POST", "/sys/admins/logout");
+    } finally {
+      this.client.authStore.clear();
+    }
+  }
+
+  setup(body: Record<string, unknown>) {
+    return this.client.send("POST", "/sys/admins/setup", { body });
+  }
+
+  list() {
+    return this.client.send("GET", "/sys/admins");
+  }
+
+  create(body: Record<string, unknown>) {
+    return this.client.send("POST", "/sys/admins", { body });
+  }
+
+  get(id: string) {
+    return this.client.send("GET", `/sys/admins/${id}`);
+  }
+
+  update(id: string, body: Record<string, unknown>) {
+    return this.client.send("PATCH", `/sys/admins/${id}`, { body });
+  }
+
+  delete(id: string) {
+    return this.client.send("DELETE", `/sys/admins/${id}`);
+  }
+}
+
+export class EntityService {
+  constructor(private client: MantisBase, private name: string) {}
+
+  list(opts: ListOptions = {}): Promise<EntityListPage> {
+    const query: Record<string, string | number | undefined> = {
+      limit: opts.limit,
+      after: opts.after,
+      sort: opts.sort,
+      fields: opts.fields,
+      expand: opts.expand,
+    };
+    if (opts.filter !== undefined) {
+      query.filter = typeof opts.filter === "string" ? opts.filter : JSON.stringify(opts.filter);
+    }
+    return this.client.send<EntityListPage>("GET", `/entities/${this.name}`, { query });
+  }
+
+  getList(_page: number, perPage: number, opts: ListOptions = {}) {
+    return this.list({ ...opts, limit: perPage });
+  }
+
+  async getFullList(opts: ListOptions = {}): Promise<EntityRecord[]> {
+    const items: EntityRecord[] = [];
+    let after = opts.after;
+    for (;;) {
+      const page = await this.list({ ...opts, after, limit: opts.limit ?? 100 });
+      items.push(...page.items);
+      if (!page.has_more || !page.cursor) break;
+      after = page.cursor;
+    }
+    return items;
+  }
+
+  getOne(id: string, opts: Pick<ListOptions, "fields" | "expand"> = {}) {
+    return this.client.send<EntityRecord>("GET", `/entities/${this.name}/${id}`, { query: opts });
+  }
+
+  create(body: Record<string, unknown> | FormData) {
+    if (typeof FormData !== "undefined" && body instanceof FormData) {
+      return this.client.send<EntityRecord>("POST", `/entities/${this.name}`, { form: body });
+    }
+    return this.client.send<EntityRecord>("POST", `/entities/${this.name}`, { body });
+  }
+
+  update(id: string, body: Record<string, unknown> | FormData) {
+    if (typeof FormData !== "undefined" && body instanceof FormData) {
+      return this.client.send<EntityRecord>("PATCH", `/entities/${this.name}/${id}`, { form: body });
+    }
+    return this.client.send<EntityRecord>("PATCH", `/entities/${this.name}/${id}`, { body });
+  }
+
+  delete(id: string) {
+    return this.client.send("DELETE", `/entities/${this.name}/${id}`);
+  }
+
+  batchCreate(records: Record<string, unknown>[]) {
+    return this.client.send("POST", `/batch/entities/${this.name}`, { body: records });
+  }
+
+  batchUpdate(records: Record<string, unknown>[]) {
+    return this.client.send("PATCH", `/batch/entities/${this.name}`, { body: records });
+  }
+
+  batchDelete(ids: Array<string | { id: string }>) {
+    return this.client.send("DELETE", `/batch/entities/${this.name}`, { body: ids });
+  }
+
+  subscribe(topic: string, cb: (e: unknown) => void) {
+    const t = topic === "*" ? this.name : topic.includes(":") || topic.startsWith("ch:") ? topic : `${this.name}:${topic}`;
+    return this.client.subscribe(topic === "*" ? this.name : t, cb);
+  }
+
+  unsubscribe() {
+    this.client.unsubscribe(this.name);
+  }
+}
+
+export class SchemaService {
+  constructor(private client: MantisBase) {}
+  list() {
+    return this.client.send("GET", "/schemas");
+  }
+  get(nameOrId: string) {
+    return this.client.send("GET", `/schemas/${nameOrId}`);
+  }
+  create(body: Record<string, unknown>) {
+    return this.client.send("POST", "/schemas", { body });
+  }
+  update(nameOrId: string, body: Record<string, unknown>) {
+    return this.client.send("PATCH", `/schemas/${nameOrId}`, { body });
+  }
+  delete(nameOrId: string) {
+    return this.client.send("DELETE", `/schemas/${nameOrId}`);
+  }
+}
+
+export class FileService {
+  constructor(private client: MantisBase) {}
+  url(entity: string, filename: string) {
+    return this.client.fileUrl(entity, filename);
+  }
+  get(entity: string, filename: string) {
+    return this.client.send("GET", `/files/${entity}/${filename}`, { raw: true });
+  }
+  patchRules(entity: string, filename: string, body: Record<string, unknown>) {
+    return this.client.send("PATCH", `/files/${entity}/${filename}`, { body });
+  }
+  listCustom() {
+    return this.client.send("GET", "/files");
+  }
+  uploadCustom(form: FormData) {
+    return this.client.send("POST", "/files", { form });
+  }
+  getCustom(file: string) {
+    return this.client.send("GET", `/files/@scripts/${file}`, { raw: true });
+  }
+  patchCustom(file: string, body: Record<string, unknown>) {
+    return this.client.send("PATCH", `/files/@scripts/${file}`, { body });
+  }
+  deleteCustom(file: string) {
+    return this.client.send("DELETE", `/files/@scripts/${file}`);
+  }
+}
+
+export class RealtimeService {
+  constructor(private client: MantisBase) {}
+  subscribe(topic: string, cb: (e: unknown) => void) {
+    return this.client.subscribe(topic, cb);
+  }
+  unsubscribe(topic?: string) {
+    this.client.unsubscribe(topic);
+  }
+  createChannel(body: Record<string, unknown>) {
+    return this.client.send("POST", "/realtime/channels", { body });
+  }
+  publish(name: string, data: unknown) {
+    return this.client.send("POST", `/realtime/channels/${name}`, { body: { data } });
+  }
+  deleteChannel(name: string) {
+    return this.client.send("DELETE", `/realtime/channels/${name}`);
+  }
+}
+
+export class SysService {
+  constructor(private client: MantisBase) {}
+  backups() {
+    return this.client.send("GET", "/sys/backups");
+  }
+  createBackup(body: Record<string, unknown> = {}) {
+    return this.client.send("POST", "/sys/backups", { body });
+  }
+  backup(id: string) {
+    return this.client.send("GET", `/sys/backups/${id}`);
+  }
+  logs(query: Record<string, string | number | undefined> = {}) {
+    return this.client.send("GET", "/sys/logs", { query });
+  }
+  settings() {
+    return this.client.send("GET", "/sys/settings/config");
+  }
+  patchSettings(body: Record<string, unknown>) {
+    return this.client.send("PATCH", "/sys/settings/config", { body });
+  }
+  smtpTest(body: Record<string, unknown> = {}) {
+    return this.client.send("POST", "/sys/settings/smtp/test", { body });
+  }
+  checkUpdate() {
+    return this.client.send("GET", "/sys/update");
+  }
+  applyUpdate() {
+    return this.client.send("POST", "/sys/update");
+  }
+  apiKeys() {
+    return this.client.send("GET", "/sys/api-keys");
+  }
+  createApiKey(body: Record<string, unknown>) {
+    return this.client.send("POST", "/sys/api-keys", { body });
+  }
+  deleteApiKey(id: string) {
+    return this.client.send("DELETE", `/sys/api-keys/${id}`);
+  }
+  oauthProviders() {
+    return this.client.send("GET", "/sys/oauth/providers");
+  }
+  createOauthProvider(body: Record<string, unknown>) {
+    return this.client.send("POST", "/sys/oauth/providers", { body });
+  }
+  patchOauthProvider(id: string, body: Record<string, unknown>) {
+    return this.client.send("PATCH", `/sys/oauth/providers/${id}`, { body });
+  }
+  deleteOauthProvider(id: string) {
+    return this.client.send("DELETE", `/sys/oauth/providers/${id}`);
+  }
+  enableEntityOauth(body: Record<string, unknown>) {
+    return this.client.send("POST", "/sys/oauth/entity-config", { body });
+  }
+  disableEntityOauth(body: Record<string, unknown>) {
+    return this.client.send("DELETE", "/sys/oauth/entity-config", { body });
+  }
+}
+
+export function tokenExpiresSoon(token: string, skewSec = 30): boolean {
+  const payload = decodeJwt(token);
+  if (!payload || typeof payload.exp !== "number") return false;
+  return payload.exp - Date.now() / 1000 < skewSec;
+}
+
+export { BaseAuthStore, LocalAuthStore, AsyncAuthStore, ClientResponseError };
+export default MantisBase;
