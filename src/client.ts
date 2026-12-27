@@ -277,6 +277,7 @@ export class MantisBase {
   private onSse(event: string, data: unknown): void {
     if (event === "connected") {
       this.sseClientId = String((data as { client_id?: string }).client_id || "");
+      void this.syncSseTopics();
     }
     this.dispatch("*", data);
     for (const topic of this.sseHandlers.keys()) this.dispatch(topic, data);

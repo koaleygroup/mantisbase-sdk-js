@@ -55,12 +55,31 @@ describe("websocket realtime", () => {
     mb.realtime.createChannelWs({ name: "room" });
     mb.realtime.publishWs("room", { text: "hi" });
     mb.realtime.deleteChannelWs("room");
+    mb.wsAuth("tok");
+    mb.wsCreateChannel({ name: "room" });
+    mb.wsPublish("room", { text: "hi" });
+    mb.wsDeleteChannel("room");
+    mb.realtime.authWs("tok");
     assert.ok(socket!.sent.some((m) => m.includes("channel.create")));
     assert.ok(socket!.sent.some((m) => m.includes("channel.publish")));
     socket!.emit("message", {
       data: JSON.stringify({ type: "change", entity: "posts", topic: "posts", action: "insert" }),
     });
     assert.ok(seen.some((e) => (e as { action?: string }).action === "insert"));
+    mb.entity("posts").unsubscribeWs();
+    mb.unsubscribeWs("ch:room");
+    mb.realtime.unsubscribeWs("ch:room");
+    await mb.closeRealtime();
+  });
+
+  it("maps a websocket factory failure", async () => {
+    const mb = new MantisBase("http://localhost:7070", {
+      authStore: new BaseAuthStore(),
+      websocket: () => {
+        throw new Error("no websocket");
+      },
+    });
+    assert.throws(() => mb.subscribeWs("posts", () => undefined));
     await mb.closeRealtime();
   });
 });

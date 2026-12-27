@@ -70,6 +70,8 @@ npm run test:integration   # downloads a MantisBase GitHub Release into a temp d
 
 `MB_TEST_VERSION` pins the server tag (default `v0.4.10`). `MB_TEST_BIN` can point at a local binary. Integration needs network access.
 
+Unit tests mock `fetch` and cover each public method with a success case and a main HTTP failure. Integration tests need a running server from a GitHub Release or `MB_TEST_BIN`.
+
 ## License
 
 MIT
