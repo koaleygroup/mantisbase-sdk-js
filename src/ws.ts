@@ -27,11 +27,16 @@ export function encodeWs(message: Record<string, unknown>): string {
 }
 
 export function decodeWs(raw: unknown): unknown {
-  if (typeof raw !== "string") return raw;
+  let text: string | null = null;
+  if (typeof raw === "string") text = raw;
+  else if (raw instanceof ArrayBuffer) text = new TextDecoder().decode(raw);
+  else if (ArrayBuffer.isView(raw)) text = new TextDecoder().decode(raw as ArrayBufferView);
+  else if (typeof Buffer !== "undefined" && Buffer.isBuffer(raw)) text = raw.toString("utf8");
+  if (text == null) return raw;
   try {
-    return JSON.parse(raw);
+    return JSON.parse(text);
   } catch {
-    return raw;
+    return text;
   }
 }
 
@@ -90,12 +95,15 @@ export class RealtimeWs {
   private ensure(): void {
     if (this.socket) return;
     this.socket = this.factory(this.url);
-    this.socket.addEventListener("open", () => {
+    const onOpen = () => {
       for (const msg of this.pending) this.socket?.send(msg);
       this.pending = [];
       this.syncTopics();
-    });
+    };
+    this.socket.addEventListener("open", onOpen);
     this.socket.addEventListener("message", (ev) => this.onMessage(decodeWs(ev.data)));
+    this.socket.addEventListener("error", (ev) => this.onMessage({ type: "error", error: ev }));
+    if (this.socket.readyState === WS_OPEN) onOpen();
   }
 
   private syncTopics(): void {

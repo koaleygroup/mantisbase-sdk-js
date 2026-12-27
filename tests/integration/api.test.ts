@@ -13,7 +13,7 @@ describe("integration", { timeout: 180000 }, () => {
   });
 
   after(async () => {
-    mb?.closeRealtime();
+    await mb?.closeRealtime();
     await h?.stop();
   });
 
@@ -107,7 +107,101 @@ describe("integration", { timeout: 180000 }, () => {
       });
     });
     assert.ok(connected);
-    mb.closeRealtime();
+    await mb.closeRealtime();
+  });
+
+  it("uploads and downloads a file field", async () => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    await mb.schemas.create({
+      name: "docs",
+      type: "base",
+      fields: [
+        { name: "title", type: "string", required: true },
+        { name: "attachment", type: "file" },
+      ],
+      rules: {
+        list: { mode: "public", expr: "" },
+        get: { mode: "public", expr: "" },
+        add: { mode: "auth", expr: "" },
+        update: { mode: "auth", expr: "" },
+        delete: { mode: "auth", expr: "" },
+      },
+    });
+    const form = new FormData();
+    form.set("title", "Spec");
+    form.set("attachment", new Blob(["hello-file"], { type: "text/plain" }), "note.txt");
+    const created = await mb.entity("docs").create(form);
+    assert.ok(created.id);
+    const filename = String(created.attachment || "");
+    assert.ok(filename);
+    const body = await mb.files.get("docs", filename);
+    assert.match(String(body), /hello-file/);
+  });
+
+  it("receives SSE insert and update events", async () => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    const events: Array<{ action?: string }> = [];
+    mb.entity("posts").subscribe("*", (e) => events.push(e as { action?: string }));
+    await new Promise((r) => setTimeout(r, 300));
+    const created = await mb.entity("posts").create({ title: "sse-live", status: "draft" });
+    await mb.entity("posts").update(String(created.id), { title: "sse-live-2" });
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !events.some((e) => e.action === "insert" || e.action === "update")) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(events.some((e) => e.action === "insert" || e.action === "update"));
+    await mb.closeRealtime();
+  });
+
+  it("subscribes over WebSocket and receives a change", async () => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    const events: Array<{ type?: string; action?: string }> = [];
+    mb.entity("posts").subscribeWs("*", (e) => events.push(e as { type?: string; action?: string }));
+    const deadlineConnect = Date.now() + 5000;
+    while (Date.now() < deadlineConnect && !events.some((e) => e.type === "connected" || e.type === "subscribed")) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(
+      events.some((e) => e.type === "connected" || e.type === "subscribed"),
+      `ws events: ${JSON.stringify(events)}`,
+    );
+    await mb.entity("posts").create({ title: "ws-live", status: "draft" });
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !events.some((e) => e.action === "insert" || e.type === "change")) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(events.some((e) => e.action === "insert" || e.type === "change"));
+    await mb.closeRealtime();
+  });
+
+  it("creates a custom channel and publishes a message", async () => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    await mb.realtime.createChannel({ name: "room", publish: "auth", subscribe: "public" });
+    const messages: unknown[] = [];
+    mb.realtime.subscribe("ch:room", (e) => messages.push(e));
+    await new Promise((r) => setTimeout(r, 300));
+    await mb.realtime.publish("room", { text: "hello-channel" });
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !JSON.stringify(messages).includes("hello-channel")) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.match(JSON.stringify(messages), /hello-channel/);
+    await mb.closeRealtime();
+  });
+
+  it("creates, updates, and deletes an admin", async () => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    const created = (await mb.admins.create({
+      email: "second-admin@example.com",
+      password: "sdk-test-password-2",
+    })) as { id?: string };
+    assert.ok(created.id);
+    const listed = (await mb.admins.list()) as unknown;
+    assert.ok(listed);
+    await mb.admins.update(String(created.id), { email: "second-admin-updated@example.com" });
+    const got = (await mb.admins.get(String(created.id))) as { email?: string };
+    assert.equal(got.email, "second-admin-updated@example.com");
+    await mb.admins.delete(String(created.id));
   });
 
   it("notes migration entity exists", async () => {

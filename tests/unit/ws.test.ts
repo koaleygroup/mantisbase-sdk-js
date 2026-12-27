@@ -61,6 +61,6 @@ describe("websocket realtime", () => {
       data: JSON.stringify({ type: "change", entity: "posts", topic: "posts", action: "insert" }),
     });
     assert.ok(seen.some((e) => (e as { action?: string }).action === "insert"));
-    mb.closeRealtime();
+    await mb.closeRealtime();
   });
 });

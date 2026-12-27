@@ -207,7 +207,7 @@ export class MantisBase {
   subscribe(topic: string, cb: (e: unknown) => void): () => void {
     if (!this.sseHandlers.has(topic)) this.sseHandlers.set(topic, new Set());
     this.sseHandlers.get(topic)!.add(cb);
-    void this.ensureSse();
+    void this.ensureSse().catch((err) => this.onSse("error", { message: String(err) }));
     return () => this.unsubscribe(topic, cb);
   }
 
@@ -254,13 +254,17 @@ export class MantisBase {
     const decoder = new TextDecoder();
     let buf = "";
     void (async () => {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const parsed = takeSseFrames(buf);
-        buf = parsed.rest;
-        for (const frame of parsed.frames) this.onSse(frame.event, frame.data);
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const parsed = takeSseFrames(buf);
+          buf = parsed.rest;
+          for (const frame of parsed.frames) this.onSse(frame.event, frame.data);
+        }
+      } catch {
+        /* closed */
       }
     })();
     this.sse = { close: () => reader.cancel() } as unknown as EventSource;
@@ -315,12 +319,13 @@ export class MantisBase {
     this.ensureWs().deleteChannel(name);
   }
 
-  closeRealtime(): void {
+  async closeRealtime(): Promise<void> {
     this.sse?.close();
     this.sse = null;
     this.sseClientId = "";
     this.wsClient?.close();
     this.wsClient = null;
+    await new Promise((r) => setTimeout(r, 200));
   }
 
   private ensureWs(): RealtimeWs {
