@@ -7,6 +7,7 @@ export {
   tokenExpiresSoon,
 } from "./client.js";
 export { encodeWs, decodeWs, wsUrl } from "./ws.js";
+export { parseSseChunk, takeSseFrames } from "./sse.js";
 export type {
   ApiEnvelope,
   EntityRecord,

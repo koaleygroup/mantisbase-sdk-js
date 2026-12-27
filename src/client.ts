@@ -1,5 +1,6 @@
 import { AsyncAuthStore, BaseAuthStore, LocalAuthStore, decodeJwt } from "./auth-store.js";
 import { ClientResponseError } from "./errors.js";
+import { takeSseFrames } from "./sse.js";
 import { RealtimeWs, wsUrl, type WsFactory } from "./ws.js";
 import type {
   AuthTokenPayload,
@@ -237,6 +238,9 @@ export class MantisBase {
       this.sse.addEventListener("connected", (ev) => this.onSse("connected", parseEvent(ev)));
       this.sse.addEventListener("change", (ev) => this.onSse("change", parseEvent(ev)));
       this.sse.addEventListener("message", (ev) => this.onSse("message", parseEvent(ev)));
+      this.sse.addEventListener("ping", (ev) => this.onSse("ping", parseEvent(ev)));
+      this.sse.addEventListener("closed", (ev) => this.onSse("closed", parseEvent(ev)));
+      this.sse.addEventListener("error", (ev) => this.onSse("error", parseEvent(ev)));
       return;
     }
 
@@ -254,25 +258,9 @@ export class MantisBase {
         const { done, value } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
-        let idx;
-        while ((idx = buf.indexOf("\n\n")) >= 0) {
-          const chunk = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
-          let event = "message";
-          const dataLines: string[] = [];
-          for (const line of chunk.split("\n")) {
-            if (line.startsWith("event:")) event = line.slice(6).trim();
-            if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-          }
-          const raw = dataLines.join("\n");
-          let data: unknown = raw;
-          try {
-            data = JSON.parse(raw);
-          } catch {
-            /* keep string */
-          }
-          this.onSse(event, data);
-        }
+        const parsed = takeSseFrames(buf);
+        buf = parsed.rest;
+        for (const frame of parsed.frames) this.onSse(frame.event, frame.data);
       }
     })();
     this.sse = { close: () => reader.cancel() } as unknown as EventSource;

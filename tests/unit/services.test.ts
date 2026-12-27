@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { BaseAuthStore, ClientResponseError, MantisBase, decodeWs, encodeWs, parseSseChunk, takeSseFrames, wsUrl } from "../../src/index.ts";
+import { envelope, jsonResponse, mockFetch } from "./helpers.ts";
+
+describe("remaining auth methods", () => {
+  it("covers otp, email, password reset, api keys, and oauth helpers", async () => {
+    const { fetchImpl, calls } = mockFetch((url, init) => {
+      if (url.includes("/otp/login")) return jsonResponse(200, envelope(200, { token: "otp", user: { id: "u1" } }));
+      if (init.method === "DELETE") return jsonResponse(200, envelope(200, { deleted: true }));
+      return jsonResponse(200, envelope(200, { ok: true }));
+    });
+    const store = new BaseAuthStore();
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: store });
+    await mb.auth("users").requestOtp("a@b.c");
+    await mb.auth("users").loginWithOtp("a@b.c", "123456");
+    assert.equal(store.token, "otp");
+    await mb.auth("users").requestVerification("a@b.c");
+    await mb.auth("users").confirmVerification("vtok");
+    await mb.auth("users").requestPasswordReset("a@b.c");
+    await mb.auth("users").confirmPasswordReset("rtok", "new-password");
+    await mb.auth("users").listApiKeys();
+    await mb.auth("users").createApiKey({ name: "cli" });
+    await mb.auth("users").deleteApiKey("k1");
+    await mb.auth("users").oauthProviders();
+    await mb.auth("users").oauthAccounts();
+    await mb.auth("users").oauthLink("google");
+    await mb.auth("users").oauthUnlink("google");
+    await mb.auth("users").logout();
+    assert.equal(store.token, "");
+    assert.ok(calls.some((c) => c.url.includes("/otp/request")));
+    assert.ok(calls.some((c) => c.url.includes("/api-keys/k1")));
+  });
+
+  it("maps OTP login 403 when the method is disabled", async () => {
+    const { fetchImpl } = mockFetch(() => jsonResponse(403, envelope(403, {}, "OTP login is disabled")));
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    await assert.rejects(() => mb.auth("users").loginWithOtp("a@b.c", "000000"), (err: unknown) => {
+      assert.equal((err as ClientResponseError).status, 403);
+      return true;
+    });
+  });
+});
+
+describe("files", () => {
+  it("builds file URLs and sends catalog requests", async () => {
+    const { fetchImpl, calls } = mockFetch((url) => {
+      if (url.includes("/files/posts/a.png")) return new Response("png", { status: 200, headers: { "content-type": "image/png" } });
+      return jsonResponse(200, envelope(200, { ok: true }));
+    });
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    assert.equal(mb.files.url("posts", "a.png"), "http://x/api/v1/files/posts/a.png");
+    assert.equal(await mb.files.get("posts", "a.png"), "png");
+    await mb.files.patchRules("posts", "a.png", { get: { mode: "auth" } });
+    await mb.files.listCustom();
+    await mb.files.uploadCustom(new FormData());
+    await mb.files.patchCustom("note.txt", { get: { mode: "public" } });
+    await mb.files.deleteCustom("note.txt");
+    assert.ok(calls.some((c) => c.url.includes("/files/@scripts/note.txt") && c.init.method === "DELETE"));
+  });
+
+  it("maps missing file GET to 404", async () => {
+    const { fetchImpl } = mockFetch(() => jsonResponse(404, envelope(404, {}, "missing")));
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    await assert.rejects(() => mb.files.get("posts", "missing.png"), (err: unknown) => {
+      assert.equal((err as ClientResponseError).status, 404);
+      return true;
+    });
+  });
+});
+
+describe("sse frames", () => {
+  it("parses connected, ping, and change frames", () => {
+    const connected = parseSseChunk('event: connected\ndata: {"client_id":"rt_sse_1","topics":["posts"]}');
+    assert.equal(connected?.event, "connected");
+    assert.equal((connected?.data as { client_id: string }).client_id, "rt_sse_1");
+    const ping = parseSseChunk('event: ping\ndata: {"timestamp":1}');
+    assert.equal(ping?.event, "ping");
+    const change = parseSseChunk('event: change\ndata: {"action":"insert","entity":"posts"}');
+    assert.equal((change?.data as { action: string }).action, "insert");
+    const taken = takeSseFrames('event: ping\ndata: {"timestamp":1}\n\nevent: change\ndata: {"action":"update"}\n\npartial');
+    assert.equal(taken.frames.length, 2);
+    assert.equal(taken.rest, "partial");
+  });
+});
+
+describe("ws messages", () => {
+  it("encodes subscribe and channel messages and builds the ws url", () => {
+    assert.equal(wsUrl("http://localhost:7070", "tok"), "ws://localhost:7070/api/v1/realtime/ws?token=tok");
+    assert.equal(wsUrl("https://example.com"), "wss://example.com/api/v1/realtime/ws");
+    const sub = JSON.parse(encodeWs({ type: "subscribe", topics: ["posts", "ch:room"] }));
+    assert.deepEqual(sub.topics, ["posts", "ch:room"]);
+    const decoded = decodeWs('{"type":"channel.message","topic":"ch:room","data":{"text":"hi"}}') as {
+      type: string;
+      data: { text: string };
+    };
+    assert.equal(decoded.type, "channel.message");
+    assert.equal(decoded.data.text, "hi");
+    assert.equal(decodeWs("not-json"), "not-json");
+  });
+});
