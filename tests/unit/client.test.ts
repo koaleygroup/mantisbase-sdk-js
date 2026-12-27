@@ -40,8 +40,28 @@ describe("transport", () => {
   it("send() keeps raw script JSON", async () => {
     const { fetchImpl } = mockFetch(() => jsonResponse(200, { status: "ok", source: "script" }));
     const mb = new MantisBase("http://localhost:7070", { fetch: fetchImpl, authStore: new BaseAuthStore() });
-    const body = await mb.send<{ status: string; source: string }>("GET", "/api/v1/custom/health", { raw: true });
+    const body = await mb.send<{ status: string; source: string }>("GET", "/api/v1/custom/health");
     assert.equal(body.source, "script");
+    assert.equal(body.status, "ok");
+  });
+
+  it("send() does not unwrap a script body that contains status and data", async () => {
+    const { fetchImpl } = mockFetch(() => jsonResponse(200, { status: 200, data: { ok: true }, source: "script" }));
+    const mb = new MantisBase("http://localhost:7070", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    const body = await mb.send<{ status: number; data: { ok: boolean }; source: string }>("GET", "/api/v1/custom/echo");
+    assert.equal(body.source, "script");
+    assert.equal(body.data.ok, true);
+    assert.equal(body.status, 200);
+  });
+
+  it("typed entity list still unwraps the REST envelope", async () => {
+    const { fetchImpl } = mockFetch(() =>
+      jsonResponse(200, envelope(200, { items: [{ id: "1" }], items_count: 1, limit: 10, has_more: false, cursor: null })),
+    );
+    const mb = new MantisBase("http://localhost:7070", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    const page = await mb.entity("posts").list();
+    assert.equal(page.items_count, 1);
+    assert.equal(page.items[0].id, "1");
   });
 });
 

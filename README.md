@@ -33,7 +33,7 @@ mb.entity("posts").subscribe("*", (e) => {
 });
 
 // Custom JS routes often return raw JSON (no envelope)
-const script = await mb.send("GET", "/api/v1/custom/health", { raw: true });
+const script = await mb.send("GET", "/api/v1/custom/health");
 ```
 
 CommonJS: `const { MantisBase } = require("mantisbase-sdk/cjs")`.

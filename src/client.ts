@@ -89,6 +89,16 @@ export class MantisBase {
     return new SysService(this);
   }
 
+  /** Typed service helper: unwrap `{ status, data, error }` and return `data`. */
+  async request<T = unknown>(method: string, path: string, opts: SendOptions = {}): Promise<T> {
+    const parsed = await this.send<unknown>(method, path, opts);
+    if (parsed && typeof parsed === "object" && "data" in (parsed as object) && "status" in (parsed as object)) {
+      return (parsed as { data: T }).data;
+    }
+    return parsed as T;
+  }
+
+  /** Generic HTTP call. Always returns the raw body so custom script JSON is not force-unwrapped. */
   async send<T = unknown>(method: string, path: string, opts: SendOptions = {}): Promise<T> {
     const url = new URL(this.apiUrl(path));
     if (opts.query) {
@@ -157,10 +167,6 @@ export class MantisBase {
       });
     }
 
-    if (opts.raw) return parsed as T;
-    if (parsed && typeof parsed === "object" && "data" in (parsed as object) && "status" in (parsed as object)) {
-      return (parsed as { data: T }).data;
-    }
     return parsed as T;
   }
 
@@ -257,7 +263,7 @@ export class MantisBase {
   private async syncSseTopics(): Promise<void> {
     if (!this.sse || !this.sseClientId) return;
     const topics = [...this.sseHandlers.keys()].filter((t) => t !== "*");
-    await this.send("POST", "/realtime", {
+    await this.request("POST", "/realtime", {
       body: { client_id: this.sseClientId, topics, token: this.authStore.token || undefined },
     });
   }
@@ -302,15 +308,15 @@ export class AuthService {
   }
 
   verify() {
-    return this.client.send("GET", "/auth/verify");
+    return this.client.request("GET", "/auth/verify");
   }
 
   methods() {
-    return this.client.send("GET", `/auth/${this.entity()}/methods`);
+    return this.client.request("GET", `/auth/${this.entity()}/methods`);
   }
 
   async login(identity: string, password: string): Promise<AuthTokenPayload> {
-    const data = await this.client.send<AuthTokenPayload>("POST", `/auth/${this.entity()}/login`, {
+    const data = await this.client.request<AuthTokenPayload>("POST", `/auth/${this.entity()}/login`, {
       body: { identity, password },
     });
     this.client.authStore.save(data.token, data.user);
@@ -322,11 +328,11 @@ export class AuthService {
   }
 
   requestOtp(email: string) {
-    return this.client.send("POST", `/auth/${this.entity()}/otp/request`, { body: { email } });
+    return this.client.request("POST", `/auth/${this.entity()}/otp/request`, { body: { email } });
   }
 
   async loginWithOtp(email: string, otp: string): Promise<AuthTokenPayload> {
-    const data = await this.client.send<AuthTokenPayload>("POST", `/auth/${this.entity()}/otp/login`, {
+    const data = await this.client.request<AuthTokenPayload>("POST", `/auth/${this.entity()}/otp/login`, {
       body: { email, otp },
     });
     this.client.authStore.save(data.token, data.user);
@@ -334,45 +340,45 @@ export class AuthService {
   }
 
   requestVerification(email: string) {
-    return this.client.send("POST", `/auth/${this.entity()}/verify-email/request`, { body: { email } });
+    return this.client.request("POST", `/auth/${this.entity()}/verify-email/request`, { body: { email } });
   }
 
   confirmVerification(token: string) {
-    return this.client.send("POST", `/auth/${this.entity()}/verify-email`, { body: { token } });
+    return this.client.request("POST", `/auth/${this.entity()}/verify-email`, { body: { token } });
   }
 
   requestPasswordReset(email: string) {
-    return this.client.send("POST", `/auth/${this.entity()}/password-reset/request`, { body: { email } });
+    return this.client.request("POST", `/auth/${this.entity()}/password-reset/request`, { body: { email } });
   }
 
   confirmPasswordReset(token: string, password: string) {
-    return this.client.send("POST", `/auth/${this.entity()}/password-reset`, { body: { token, password } });
+    return this.client.request("POST", `/auth/${this.entity()}/password-reset`, { body: { token, password } });
   }
 
   async refresh(): Promise<AuthTokenPayload> {
-    const data = await this.client.send<AuthTokenPayload>("POST", `/auth/${this.entity()}/refresh`);
+    const data = await this.client.request<AuthTokenPayload>("POST", `/auth/${this.entity()}/refresh`);
     this.client.authStore.save(data.token, data.user ?? this.client.authStore.record);
     return data;
   }
 
   async logout() {
     try {
-      await this.client.send("POST", `/auth/${this.entity()}/logout`);
+      await this.client.request("POST", `/auth/${this.entity()}/logout`);
     } finally {
       this.client.authStore.clear();
     }
   }
 
   listApiKeys() {
-    return this.client.send("GET", `/auth/${this.entity()}/api-keys`);
+    return this.client.request("GET", `/auth/${this.entity()}/api-keys`);
   }
 
   createApiKey(body: Record<string, unknown>) {
-    return this.client.send("POST", `/auth/${this.entity()}/api-keys`, { body });
+    return this.client.request("POST", `/auth/${this.entity()}/api-keys`, { body });
   }
 
   deleteApiKey(id: string) {
-    return this.client.send("DELETE", `/auth/${this.entity()}/api-keys/${id}`);
+    return this.client.request("DELETE", `/auth/${this.entity()}/api-keys/${id}`);
   }
 
   oauthAuthorizeUrl(provider: string, redirect?: string) {
@@ -382,19 +388,19 @@ export class AuthService {
   }
 
   oauthProviders() {
-    return this.client.send("GET", `/auth/${this.entity()}/oauth/providers`);
+    return this.client.request("GET", `/auth/${this.entity()}/oauth/providers`);
   }
 
   oauthAccounts() {
-    return this.client.send("GET", `/auth/${this.entity()}/oauth/accounts`);
+    return this.client.request("GET", `/auth/${this.entity()}/oauth/accounts`);
   }
 
   oauthLink(provider: string) {
-    return this.client.send("POST", `/auth/${this.entity()}/oauth/link/${provider}`);
+    return this.client.request("POST", `/auth/${this.entity()}/oauth/link/${provider}`);
   }
 
   oauthUnlink(provider: string) {
-    return this.client.send("DELETE", `/auth/${this.entity()}/oauth/link/${provider}`);
+    return this.client.request("DELETE", `/auth/${this.entity()}/oauth/link/${provider}`);
   }
 }
 
@@ -402,7 +408,7 @@ export class AdminService {
   constructor(private client: MantisBase) {}
 
   async login(identity: string, password: string): Promise<AuthTokenPayload> {
-    const data = await this.client.send<AuthTokenPayload>("POST", "/sys/admins/login", {
+    const data = await this.client.request<AuthTokenPayload>("POST", "/sys/admins/login", {
       body: { identity, password },
     });
     this.client.authStore.save(data.token, data.user);
@@ -414,41 +420,41 @@ export class AdminService {
   }
 
   async refresh() {
-    const data = await this.client.send<AuthTokenPayload>("POST", "/sys/admins/refresh");
+    const data = await this.client.request<AuthTokenPayload>("POST", "/sys/admins/refresh");
     this.client.authStore.save(data.token, data.user ?? this.client.authStore.record);
     return data;
   }
 
   async logout() {
     try {
-      await this.client.send("POST", "/sys/admins/logout");
+      await this.client.request("POST", "/sys/admins/logout");
     } finally {
       this.client.authStore.clear();
     }
   }
 
   setup(body: Record<string, unknown>) {
-    return this.client.send("POST", "/sys/admins/setup", { body });
+    return this.client.request("POST", "/sys/admins/setup", { body });
   }
 
   list() {
-    return this.client.send("GET", "/sys/admins");
+    return this.client.request("GET", "/sys/admins");
   }
 
   create(body: Record<string, unknown>) {
-    return this.client.send("POST", "/sys/admins", { body });
+    return this.client.request("POST", "/sys/admins", { body });
   }
 
   get(id: string) {
-    return this.client.send("GET", `/sys/admins/${id}`);
+    return this.client.request("GET", `/sys/admins/${id}`);
   }
 
   update(id: string, body: Record<string, unknown>) {
-    return this.client.send("PATCH", `/sys/admins/${id}`, { body });
+    return this.client.request("PATCH", `/sys/admins/${id}`, { body });
   }
 
   delete(id: string) {
-    return this.client.send("DELETE", `/sys/admins/${id}`);
+    return this.client.request("DELETE", `/sys/admins/${id}`);
   }
 }
 
@@ -466,7 +472,7 @@ export class EntityService {
     if (opts.filter !== undefined) {
       query.filter = typeof opts.filter === "string" ? opts.filter : JSON.stringify(opts.filter);
     }
-    return this.client.send<EntityListPage>("GET", `/entities/${this.name}`, { query });
+    return this.client.request<EntityListPage>("GET", `/entities/${this.name}`, { query });
   }
 
   getList(_page: number, perPage: number, opts: ListOptions = {}) {
@@ -486,37 +492,37 @@ export class EntityService {
   }
 
   getOne(id: string, opts: Pick<ListOptions, "fields" | "expand"> = {}) {
-    return this.client.send<EntityRecord>("GET", `/entities/${this.name}/${id}`, { query: opts });
+    return this.client.request<EntityRecord>("GET", `/entities/${this.name}/${id}`, { query: opts });
   }
 
   create(body: Record<string, unknown> | FormData) {
     if (typeof FormData !== "undefined" && body instanceof FormData) {
-      return this.client.send<EntityRecord>("POST", `/entities/${this.name}`, { form: body });
+      return this.client.request<EntityRecord>("POST", `/entities/${this.name}`, { form: body });
     }
-    return this.client.send<EntityRecord>("POST", `/entities/${this.name}`, { body });
+    return this.client.request<EntityRecord>("POST", `/entities/${this.name}`, { body });
   }
 
   update(id: string, body: Record<string, unknown> | FormData) {
     if (typeof FormData !== "undefined" && body instanceof FormData) {
-      return this.client.send<EntityRecord>("PATCH", `/entities/${this.name}/${id}`, { form: body });
+      return this.client.request<EntityRecord>("PATCH", `/entities/${this.name}/${id}`, { form: body });
     }
-    return this.client.send<EntityRecord>("PATCH", `/entities/${this.name}/${id}`, { body });
+    return this.client.request<EntityRecord>("PATCH", `/entities/${this.name}/${id}`, { body });
   }
 
   delete(id: string) {
-    return this.client.send("DELETE", `/entities/${this.name}/${id}`);
+    return this.client.request("DELETE", `/entities/${this.name}/${id}`);
   }
 
   batchCreate(records: Record<string, unknown>[]) {
-    return this.client.send("POST", `/batch/entities/${this.name}`, { body: records });
+    return this.client.request("POST", `/batch/entities/${this.name}`, { body: records });
   }
 
   batchUpdate(records: Record<string, unknown>[]) {
-    return this.client.send("PATCH", `/batch/entities/${this.name}`, { body: records });
+    return this.client.request("PATCH", `/batch/entities/${this.name}`, { body: records });
   }
 
   batchDelete(ids: Array<string | { id: string }>) {
-    return this.client.send("DELETE", `/batch/entities/${this.name}`, { body: ids });
+    return this.client.request("DELETE", `/batch/entities/${this.name}`, { body: ids });
   }
 
   subscribe(topic: string, cb: (e: unknown) => void) {
@@ -532,19 +538,19 @@ export class EntityService {
 export class SchemaService {
   constructor(private client: MantisBase) {}
   list() {
-    return this.client.send("GET", "/schemas");
+    return this.client.request("GET", "/schemas");
   }
   get(nameOrId: string) {
-    return this.client.send("GET", `/schemas/${nameOrId}`);
+    return this.client.request("GET", `/schemas/${nameOrId}`);
   }
   create(body: Record<string, unknown>) {
-    return this.client.send("POST", "/schemas", { body });
+    return this.client.request("POST", "/schemas", { body });
   }
   update(nameOrId: string, body: Record<string, unknown>) {
-    return this.client.send("PATCH", `/schemas/${nameOrId}`, { body });
+    return this.client.request("PATCH", `/schemas/${nameOrId}`, { body });
   }
   delete(nameOrId: string) {
-    return this.client.send("DELETE", `/schemas/${nameOrId}`);
+    return this.client.request("DELETE", `/schemas/${nameOrId}`);
   }
 }
 
@@ -557,22 +563,22 @@ export class FileService {
     return this.client.send("GET", `/files/${entity}/${filename}`, { raw: true });
   }
   patchRules(entity: string, filename: string, body: Record<string, unknown>) {
-    return this.client.send("PATCH", `/files/${entity}/${filename}`, { body });
+    return this.client.request("PATCH", `/files/${entity}/${filename}`, { body });
   }
   listCustom() {
-    return this.client.send("GET", "/files");
+    return this.client.request("GET", "/files");
   }
   uploadCustom(form: FormData) {
-    return this.client.send("POST", "/files", { form });
+    return this.client.request("POST", "/files", { form });
   }
   getCustom(file: string) {
     return this.client.send("GET", `/files/@scripts/${file}`, { raw: true });
   }
   patchCustom(file: string, body: Record<string, unknown>) {
-    return this.client.send("PATCH", `/files/@scripts/${file}`, { body });
+    return this.client.request("PATCH", `/files/@scripts/${file}`, { body });
   }
   deleteCustom(file: string) {
-    return this.client.send("DELETE", `/files/@scripts/${file}`);
+    return this.client.request("DELETE", `/files/@scripts/${file}`);
   }
 }
 
@@ -585,71 +591,71 @@ export class RealtimeService {
     this.client.unsubscribe(topic);
   }
   createChannel(body: Record<string, unknown>) {
-    return this.client.send("POST", "/realtime/channels", { body });
+    return this.client.request("POST", "/realtime/channels", { body });
   }
   publish(name: string, data: unknown) {
-    return this.client.send("POST", `/realtime/channels/${name}`, { body: { data } });
+    return this.client.request("POST", `/realtime/channels/${name}`, { body: { data } });
   }
   deleteChannel(name: string) {
-    return this.client.send("DELETE", `/realtime/channels/${name}`);
+    return this.client.request("DELETE", `/realtime/channels/${name}`);
   }
 }
 
 export class SysService {
   constructor(private client: MantisBase) {}
   backups() {
-    return this.client.send("GET", "/sys/backups");
+    return this.client.request("GET", "/sys/backups");
   }
   createBackup(body: Record<string, unknown> = {}) {
-    return this.client.send("POST", "/sys/backups", { body });
+    return this.client.request("POST", "/sys/backups", { body });
   }
   backup(id: string) {
-    return this.client.send("GET", `/sys/backups/${id}`);
+    return this.client.request("GET", `/sys/backups/${id}`);
   }
   logs(query: Record<string, string | number | undefined> = {}) {
-    return this.client.send("GET", "/sys/logs", { query });
+    return this.client.request("GET", "/sys/logs", { query });
   }
   settings() {
-    return this.client.send("GET", "/sys/settings/config");
+    return this.client.request("GET", "/sys/settings/config");
   }
   patchSettings(body: Record<string, unknown>) {
-    return this.client.send("PATCH", "/sys/settings/config", { body });
+    return this.client.request("PATCH", "/sys/settings/config", { body });
   }
   smtpTest(body: Record<string, unknown> = {}) {
-    return this.client.send("POST", "/sys/settings/smtp/test", { body });
+    return this.client.request("POST", "/sys/settings/smtp/test", { body });
   }
   checkUpdate() {
-    return this.client.send("GET", "/sys/update");
+    return this.client.request("GET", "/sys/update");
   }
   applyUpdate() {
-    return this.client.send("POST", "/sys/update");
+    return this.client.request("POST", "/sys/update");
   }
   apiKeys() {
-    return this.client.send("GET", "/sys/api-keys");
+    return this.client.request("GET", "/sys/api-keys");
   }
   createApiKey(body: Record<string, unknown>) {
-    return this.client.send("POST", "/sys/api-keys", { body });
+    return this.client.request("POST", "/sys/api-keys", { body });
   }
   deleteApiKey(id: string) {
-    return this.client.send("DELETE", `/sys/api-keys/${id}`);
+    return this.client.request("DELETE", `/sys/api-keys/${id}`);
   }
   oauthProviders() {
-    return this.client.send("GET", "/sys/oauth/providers");
+    return this.client.request("GET", "/sys/oauth/providers");
   }
   createOauthProvider(body: Record<string, unknown>) {
-    return this.client.send("POST", "/sys/oauth/providers", { body });
+    return this.client.request("POST", "/sys/oauth/providers", { body });
   }
   patchOauthProvider(id: string, body: Record<string, unknown>) {
-    return this.client.send("PATCH", `/sys/oauth/providers/${id}`, { body });
+    return this.client.request("PATCH", `/sys/oauth/providers/${id}`, { body });
   }
   deleteOauthProvider(id: string) {
-    return this.client.send("DELETE", `/sys/oauth/providers/${id}`);
+    return this.client.request("DELETE", `/sys/oauth/providers/${id}`);
   }
   enableEntityOauth(body: Record<string, unknown>) {
-    return this.client.send("POST", "/sys/oauth/entity-config", { body });
+    return this.client.request("POST", "/sys/oauth/entity-config", { body });
   }
   disableEntityOauth(body: Record<string, unknown>) {
-    return this.client.send("DELETE", "/sys/oauth/entity-config", { body });
+    return this.client.request("DELETE", "/sys/oauth/entity-config", { body });
   }
 }
 
