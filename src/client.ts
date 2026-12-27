@@ -1,5 +1,6 @@
 import { AsyncAuthStore, BaseAuthStore, LocalAuthStore, decodeJwt } from "./auth-store.js";
 import { ClientResponseError } from "./errors.js";
+import { RealtimeWs, wsUrl, type WsFactory } from "./ws.js";
 import type {
   AuthTokenPayload,
   EntityListPage,
@@ -15,6 +16,7 @@ export interface ClientOptions {
   fetch?: FetchLike;
   authStore?: BaseAuthStore;
   timeoutMs?: number;
+  websocket?: WsFactory;
 }
 
 function defaultStore(): BaseAuthStore {
@@ -36,6 +38,8 @@ export class MantisBase {
   private sseHandlers = new Map<string, Set<(e: unknown) => void>>();
   private refreshPath: string | null = null;
   private refreshing: Promise<void> | null = null;
+  private wsFactory?: WsFactory;
+  private wsClient: RealtimeWs | null = null;
 
   constructor(baseUrl = "http://localhost:7070", authStoreOrOpts?: BaseAuthStore | ClientOptions, maybeOpts?: ClientOptions) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
@@ -46,6 +50,7 @@ export class MantisBase {
     this.authStore = opts.authStore || defaultStore();
     this.fetchImpl = opts.fetch || fetch.bind(globalThis);
     this.timeoutMs = opts.timeoutMs ?? 30000;
+    this.wsFactory = opts.websocket;
   }
 
   apiUrl(path: string): string {
@@ -298,10 +303,50 @@ export class MantisBase {
     for (const cb of set) cb(data);
   }
 
+  subscribeWs(topic: string, cb: (e: unknown) => void): () => void {
+    return this.ensureWs().subscribe(topic, cb);
+  }
+
+  unsubscribeWs(topic?: string, cb?: (e: unknown) => void): void {
+    this.wsClient?.unsubscribe(topic, cb);
+  }
+
+  wsAuth(token: string): void {
+    this.ensureWs().auth(token);
+  }
+
+  wsCreateChannel(body: Record<string, unknown>): void {
+    this.ensureWs().createChannel(body);
+  }
+
+  wsPublish(name: string, data: unknown): void {
+    this.ensureWs().publish(name, data);
+  }
+
+  wsDeleteChannel(name: string): void {
+    this.ensureWs().deleteChannel(name);
+  }
+
   closeRealtime(): void {
     this.sse?.close();
     this.sse = null;
     this.sseClientId = "";
+    this.wsClient?.close();
+    this.wsClient = null;
+  }
+
+  private ensureWs(): RealtimeWs {
+    if (this.wsClient) return this.wsClient;
+    const factory =
+      this.wsFactory ||
+      ((url: string) => {
+        if (typeof WebSocket === "undefined") {
+          throw new ClientResponseError({ message: "WebSocket is not available in this runtime" });
+        }
+        return new WebSocket(url) as unknown as import("./ws.js").WsLike;
+      });
+    this.wsClient = new RealtimeWs(wsUrl(this.baseUrl, this.authStore.token || undefined), factory, this.authStore.token || undefined);
+    return this.wsClient;
   }
 }
 
@@ -574,6 +619,15 @@ export class EntityService {
   unsubscribe() {
     this.client.unsubscribe(this.name);
   }
+
+  subscribeWs(topic: string, cb: (e: unknown) => void) {
+    const t = topic === "*" ? this.name : topic.includes(":") || topic.startsWith("ch:") ? topic : `${this.name}:${topic}`;
+    return this.client.subscribeWs(topic === "*" ? this.name : t, cb);
+  }
+
+  unsubscribeWs() {
+    this.client.unsubscribeWs(this.name);
+  }
 }
 
 export class SchemaService {
@@ -639,6 +693,24 @@ export class RealtimeService {
   }
   deleteChannel(name: string) {
     return this.client.request("DELETE", `/realtime/channels/${name}`);
+  }
+  subscribeWs(topic: string, cb: (e: unknown) => void) {
+    return this.client.subscribeWs(topic, cb);
+  }
+  unsubscribeWs(topic?: string) {
+    this.client.unsubscribeWs(topic);
+  }
+  authWs(token: string) {
+    this.client.wsAuth(token);
+  }
+  createChannelWs(body: Record<string, unknown>) {
+    this.client.wsCreateChannel(body);
+  }
+  publishWs(name: string, data: unknown) {
+    this.client.wsPublish(name, data);
+  }
+  deleteChannelWs(name: string) {
+    this.client.wsDeleteChannel(name);
   }
 }
 

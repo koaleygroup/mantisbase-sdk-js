@@ -6,6 +6,7 @@ export {
   ClientResponseError,
   tokenExpiresSoon,
 } from "./client.js";
+export { encodeWs, decodeWs, wsUrl } from "./ws.js";
 export type {
   ApiEnvelope,
   EntityRecord,
