@@ -76,6 +76,11 @@ describe("auth store", () => {
   });
 });
 
+function jwtWithExp(exp: number): string {
+  const payload = Buffer.from(JSON.stringify({ exp })).toString("base64url");
+  return `hdr.${payload}.sig`;
+}
+
 describe("auth login", () => {
   it("stores token on login", async () => {
     const store = new BaseAuthStore();
@@ -170,6 +175,44 @@ describe("admins schemas files sys", () => {
     await mb.auth("users").requestOtp("a@b.c");
     await mb.auth("users").refresh();
     mb.auth("users").oauthAuthorizeUrl("google");
+  });
+});
+
+describe("auth helpers and auto refresh", () => {
+  it("builds oauth and password-reset URLs and confirms email from a link", async () => {
+    const { fetchImpl, calls } = mockFetch((url) => {
+      if (url.includes("/verify-email?")) return new Response("<html>ok</html>", { status: 200, headers: { "content-type": "text/html" } });
+      return jsonResponse(200, envelope(200, { verified: true }));
+    });
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    const oauth = mb.auth("users").oauthAuthorizeUrl("google", "https://app.example/cb");
+    assert.match(oauth, /redirect_uri=/);
+    assert.match(mb.auth("users").passwordResetUrl("tok"), /password-reset\?token=tok/);
+    const html = await mb.auth("users").confirmVerificationFromLink("tok");
+    assert.match(String(html), /ok/);
+    assert.match(calls[0].url, /token=tok/);
+  });
+
+  it("auto-refreshes an expiring user token before the next request", async () => {
+    const store = new BaseAuthStore();
+    const expiring = jwtWithExp(Math.floor(Date.now() / 1000) + 5);
+    store.save(expiring, { id: "u1" });
+    const { fetchImpl, calls } = mockFetch((url) => {
+      if (url.includes("/auth/users/login")) {
+        return jsonResponse(200, envelope(200, { token: expiring, user: { id: "u1" } }));
+      }
+      if (url.includes("/auth/users/refresh")) {
+        return jsonResponse(200, envelope(200, { token: "fresh", user: { id: "u1" } }));
+      }
+      return jsonResponse(200, envelope(200, { items: [], items_count: 0, limit: 10, has_more: false, cursor: null }));
+    });
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: store });
+    await mb.auth("users").login("a@b.c", "pw");
+    await mb.entity("posts").list();
+    assert.equal(store.token, "fresh");
+    assert.ok(calls.some((c) => c.url.includes("/auth/users/refresh")));
+    const listCall = calls.find((c) => c.url.includes("/entities/posts"));
+    assert.equal((listCall?.init.headers as Record<string, string>).Authorization, "Bearer fresh");
   });
 });
 

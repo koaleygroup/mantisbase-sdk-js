@@ -34,6 +34,8 @@ export class MantisBase {
   private sse: EventSource | null = null;
   private sseClientId = "";
   private sseHandlers = new Map<string, Set<(e: unknown) => void>>();
+  private refreshPath: string | null = null;
+  private refreshing: Promise<void> | null = null;
 
   constructor(baseUrl = "http://localhost:7070", authStoreOrOpts?: BaseAuthStore | ClientOptions, maybeOpts?: ClientOptions) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
@@ -108,6 +110,8 @@ export class MantisBase {
       }
     }
 
+    if (!opts.skipRefresh) await this.maybeRefresh(path);
+
     const headers: Record<string, string> = { ...(opts.headers || {}) };
     if (this.authStore.token && !headers.Authorization) {
       headers.Authorization = `Bearer ${this.authStore.token}`;
@@ -168,6 +172,26 @@ export class MantisBase {
     }
 
     return parsed as T;
+  }
+
+  rememberAuth(kind: "user" | "admin", entity?: string): void {
+    this.refreshPath = kind === "admin" ? "/sys/admins/refresh" : entity ? `/auth/${entity}/refresh` : null;
+  }
+
+  private async maybeRefresh(path: string): Promise<void> {
+    if (!this.authStore.token || !this.refreshPath) return;
+    if (path.includes("/refresh") || path.includes("/login") || path.includes("/logout")) return;
+    if (!tokenExpiresSoon(this.authStore.token)) return;
+    if (!this.refreshing) {
+      this.refreshing = this.request<AuthTokenPayload>("POST", this.refreshPath, { skipRefresh: true })
+        .then((data) => {
+          this.authStore.save(data.token, data.user ?? this.authStore.record);
+        })
+        .finally(() => {
+          this.refreshing = null;
+        });
+    }
+    await this.refreshing;
   }
 
   fileUrl(entity: string, filename: string): string {
@@ -320,6 +344,7 @@ export class AuthService {
       body: { identity, password },
     });
     this.client.authStore.save(data.token, data.user);
+    this.client.rememberAuth("user", this.entity());
     return data;
   }
 
@@ -336,6 +361,7 @@ export class AuthService {
       body: { email, otp },
     });
     this.client.authStore.save(data.token, data.user);
+    this.client.rememberAuth("user", this.entity());
     return data;
   }
 
@@ -347,6 +373,10 @@ export class AuthService {
     return this.client.request("POST", `/auth/${this.entity()}/verify-email`, { body: { token } });
   }
 
+  confirmVerificationFromLink(token: string) {
+    return this.client.send("GET", `/auth/${this.entity()}/verify-email`, { query: { token } });
+  }
+
   requestPasswordReset(email: string) {
     return this.client.request("POST", `/auth/${this.entity()}/password-reset/request`, { body: { email } });
   }
@@ -355,17 +385,25 @@ export class AuthService {
     return this.client.request("POST", `/auth/${this.entity()}/password-reset`, { body: { token, password } });
   }
 
+  passwordResetUrl(token: string) {
+    const url = new URL(this.client.apiUrl(`/auth/${this.entity()}/password-reset`));
+    url.searchParams.set("token", token);
+    return url.toString();
+  }
+
   async refresh(): Promise<AuthTokenPayload> {
-    const data = await this.client.request<AuthTokenPayload>("POST", `/auth/${this.entity()}/refresh`);
+    const data = await this.client.request<AuthTokenPayload>("POST", `/auth/${this.entity()}/refresh`, { skipRefresh: true });
     this.client.authStore.save(data.token, data.user ?? this.client.authStore.record);
+    this.client.rememberAuth("user", this.entity());
     return data;
   }
 
   async logout() {
     try {
-      await this.client.request("POST", `/auth/${this.entity()}/logout`);
+      await this.client.request("POST", `/auth/${this.entity()}/logout`, { skipRefresh: true });
     } finally {
       this.client.authStore.clear();
+      this.client.rememberAuth("user");
     }
   }
 
@@ -381,9 +419,9 @@ export class AuthService {
     return this.client.request("DELETE", `/auth/${this.entity()}/api-keys/${id}`);
   }
 
-  oauthAuthorizeUrl(provider: string, redirect?: string) {
+  oauthAuthorizeUrl(provider: string, redirectUri?: string) {
     const url = new URL(this.client.apiUrl(`/auth/${this.entity()}/oauth/authorize/${provider}`));
-    if (redirect) url.searchParams.set("redirect", redirect);
+    if (redirectUri) url.searchParams.set("redirect_uri", redirectUri);
     return url.toString();
   }
 
@@ -412,6 +450,7 @@ export class AdminService {
       body: { identity, password },
     });
     this.client.authStore.save(data.token, data.user);
+    this.client.rememberAuth("admin");
     return data;
   }
 
@@ -420,16 +459,18 @@ export class AdminService {
   }
 
   async refresh() {
-    const data = await this.client.request<AuthTokenPayload>("POST", "/sys/admins/refresh");
+    const data = await this.client.request<AuthTokenPayload>("POST", "/sys/admins/refresh", { skipRefresh: true });
     this.client.authStore.save(data.token, data.user ?? this.client.authStore.record);
+    this.client.rememberAuth("admin");
     return data;
   }
 
   async logout() {
     try {
-      await this.client.request("POST", "/sys/admins/logout");
+      await this.client.request("POST", "/sys/admins/logout", { skipRefresh: true });
     } finally {
       this.client.authStore.clear();
+      this.client.rememberAuth("admin");
     }
   }
 

@@ -45,4 +45,5 @@ export interface SendOptions {
   signal?: AbortSignal;
   raw?: boolean;
   form?: FormData;
+  skipRefresh?: boolean;
 }
