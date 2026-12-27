@@ -1,0 +1,8 @@
+{
+  "entryPoints": ["src/index.ts"],
+  "tsconfig": "tsconfig.esm.json",
+  "out": "docs",
+  "exclude": ["dist/**", "node_modules/**"],
+  "excludePrivate": true,
+  "readme": "README.md"
+}

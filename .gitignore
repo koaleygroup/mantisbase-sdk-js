@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+docs/
 .mantis-test-*/
 *.log
 .DS_Store

@@ -21,6 +21,7 @@ const mb = new MantisBase("http://localhost:7070");
 
 await mb.admins.login("admin@example.com", "secret");
 await mb.auth("users").login("user@example.com", "secret");
+await mb.auth("users").refresh();
 
 const page = await mb.entity("posts").list({
   limit: 20,
@@ -28,9 +29,20 @@ const page = await mb.entity("posts").list({
   expand: "author",
 });
 
-mb.entity("posts").subscribe("*", (e) => {
-  console.log(e);
-});
+const form = new FormData();
+form.set("title", "Hello");
+form.set("image", file);
+await mb.entity("posts").create(form);
+
+mb.entity("posts").subscribe("*", (e) => console.log(e));
+mb.entity("posts").subscribeWs("*", (e) => console.log(e));
+
+await mb.realtime.createChannel({ name: "room", subscribe: "public" });
+mb.realtime.subscribe("ch:room", (e) => console.log(e));
+await mb.realtime.publish("room", { text: "hello" });
+
+const settings = await mb.settings.get();
+await mb.settings.setValue("orgName", settings.orgName);
 
 // Custom JS routes often return raw JSON (no envelope)
 const script = await mb.send("GET", "/api/v1/custom/health");
@@ -38,7 +50,15 @@ const script = await mb.send("GET", "/api/v1/custom/health");
 
 CommonJS: `const { MantisBase } = require("mantisbase-sdk/cjs")`.
 
-Default origin is `http://localhost:7070`. The auth store keeps the JWT and sends `Authorization: Bearer`.
+Default origin is `http://localhost:7070`. The auth store keeps the JWT and sends `Authorization: Bearer`. Expiring tokens refresh automatically.
+
+## Docs
+
+```bash
+npm run docs
+```
+
+TypeDoc writes the API reference to `docs/`.
 
 ## Tests
 
@@ -48,7 +68,7 @@ npm run test:unit
 npm run test:integration   # downloads a MantisBase GitHub Release into a temp dir
 ```
 
-`MB_TEST_VERSION` pins the server tag (default `v0.4.10`). Integration needs network access.
+`MB_TEST_VERSION` pins the server tag (default `v0.4.10`). `MB_TEST_BIN` can point at a local binary. Integration needs network access.
 
 ## License
 
