@@ -69,6 +69,37 @@ describe("files", () => {
   });
 });
 
+describe("settings", () => {
+  it("gets, patches, and reads or writes one key", async () => {
+    const { fetchImpl, calls } = mockFetch((url, init) => {
+      if (init.method === "PATCH") return jsonResponse(200, envelope(200, { orgName: "Acme", maxFileSize: 10 }));
+      return jsonResponse(200, envelope(200, { orgName: "Old", maxFileSize: 10 }));
+    });
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    const cfg = await mb.settings.get();
+    assert.equal(cfg.orgName, "Old");
+    assert.equal(await mb.settings.getValue("orgName"), "Old");
+    await mb.settings.setValue("orgName", "Acme");
+    await mb.settings.update({ orgName: "Acme" });
+    await mb.settings.smtpTest("you@example.com");
+    await mb.sys.settings();
+    await mb.sys.patchSettings({ orgName: "Acme" });
+    assert.ok(calls.some((c) => c.url.includes("/sys/settings/config") && c.init.method === "PATCH"));
+    assert.ok(calls.some((c) => c.url.includes("/smtp/test")));
+  });
+
+  it("maps settings auth failures and mutation lock", async () => {
+    for (const status of [401, 403, 503]) {
+      const { fetchImpl } = mockFetch(() => jsonResponse(status, envelope(status, {}, "no")));
+      const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+      await assert.rejects(() => (status === 503 ? mb.settings.update({ orgName: "x" }) : mb.settings.get()), (err: unknown) => {
+        assert.equal((err as ClientResponseError).status, status);
+        return true;
+      });
+    }
+  });
+});
+
 describe("sse frames", () => {
   it("parses connected, ping, and change frames", () => {
     const connected = parseSseChunk('event: connected\ndata: {"client_id":"rt_sse_1","topics":["posts"]}');

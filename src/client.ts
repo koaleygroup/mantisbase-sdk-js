@@ -97,6 +97,10 @@ export class MantisBase {
     return new SysService(this);
   }
 
+  get settings(): SettingsService {
+    return new SettingsService(this);
+  }
+
   /** Typed service helper: unwrap `{ status, data, error }` and return `data`. */
   async request<T = unknown>(method: string, path: string, opts: SendOptions = {}): Promise<T> {
     const parsed = await this.send<unknown>(method, path, opts);
@@ -707,6 +711,26 @@ export class RealtimeService {
   }
 }
 
+export class SettingsService {
+  constructor(private client: MantisBase) {}
+  get() {
+    return this.client.request<Record<string, unknown>>("GET", "/sys/settings/config");
+  }
+  update(patch: Record<string, unknown>) {
+    return this.client.request<Record<string, unknown>>("PATCH", "/sys/settings/config", { body: patch });
+  }
+  async getValue(key: string) {
+    const cfg = await this.get();
+    return cfg?.[key];
+  }
+  setValue(key: string, value: unknown) {
+    return this.update({ [key]: value });
+  }
+  smtpTest(email: string) {
+    return this.client.request("POST", "/sys/settings/smtp/test", { body: { email } });
+  }
+}
+
 export class SysService {
   constructor(private client: MantisBase) {}
   backups() {
@@ -722,10 +746,10 @@ export class SysService {
     return this.client.request("GET", "/sys/logs", { query });
   }
   settings() {
-    return this.client.request("GET", "/sys/settings/config");
+    return this.client.settings.get();
   }
   patchSettings(body: Record<string, unknown>) {
-    return this.client.request("PATCH", "/sys/settings/config", { body });
+    return this.client.settings.update(body);
   }
   smtpTest(body: Record<string, unknown> = {}) {
     return this.client.request("POST", "/sys/settings/smtp/test", { body });

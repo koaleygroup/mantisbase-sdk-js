@@ -204,6 +204,18 @@ describe("integration", { timeout: 180000 }, () => {
     await mb.admins.delete(String(created.id));
   });
 
+  it("fetches and updates application settings", async () => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    const before = await mb.settings.get();
+    const original = String(before.orgName || "");
+    const updated = await mb.settings.setValue("orgName", "SDK Test Org");
+    assert.equal(updated.orgName, "SDK Test Org");
+    assert.equal(await mb.settings.getValue("orgName"), "SDK Test Org");
+    await mb.settings.setValue("orgName", original);
+    const guest = new MantisBase(h.baseUrl, { authStore: new BaseAuthStore() });
+    await assert.rejects(() => guest.settings.get());
+  });
+
   it("notes migration entity exists", async () => {
     if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
     const schema = await mb.schemas.get("notes");
