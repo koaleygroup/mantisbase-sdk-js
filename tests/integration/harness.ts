@@ -80,7 +80,7 @@ async function waitOk(url: string, timeoutMs = 30000): Promise<void> {
 }
 
 export async function startHarness(opts: { disableScripting?: boolean } = {}): Promise<Harness> {
-  const tag = process.env.MB_TEST_VERSION || "v0.4.10";
+  const tag = process.env.MB_TEST_VERSION || "v0.5.0-alpha.2";
   const runDir = await mkdtemp(join(tmpdir(), "mantis-sdk-"));
   await mkdir(join(runDir, "bin"), { recursive: true });
   if (process.env.MB_TEST_BIN) {
