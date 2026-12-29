@@ -27,6 +27,14 @@ export type {
   ListOptions,
   AuthTokenPayload,
   HealthResponse,
+  ListApiKeysOptions,
+  ChannelMode,
+  RealtimeChannel,
+  RuleCheckField,
+  RuleCheckOptions,
+  RuleDiagnostic,
+  RuleCatalogEntry,
+  RuleCheckResult,
   SendOptions,
 } from "./types.js";
 export { MantisBase as default } from "./client.js";

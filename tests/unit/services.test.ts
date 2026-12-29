@@ -42,6 +42,51 @@ describe("remaining auth methods", () => {
   });
 });
 
+describe("entity api key filters", () => {
+  it("sends user_id only when it is given", async () => {
+    const { fetchImpl, calls } = mockFetch(() => jsonResponse(200, envelope(200, [])));
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    await mb.auth("users").listApiKeys();
+    await mb.auth("users").listApiKeys({ user_id: "u 1" });
+    assert.equal(calls[0].url, "http://x/api/v1/auth/users/api-keys");
+    assert.equal(new URL(calls[1].url).searchParams.get("user_id"), "u 1");
+  });
+});
+
+describe("rule check", () => {
+  it("posts the expression with its options and returns diagnostics", async () => {
+    const result = { valid: false, diagnostics: [{ severity: "error", message: "bad" }], catalog: [], schema: {} };
+    const { fetchImpl, calls } = mockFetch(() => jsonResponse(200, envelope(200, result)));
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    const checked = await mb.schemas.checkRule("@record.owner ==", {
+      record: true,
+      fields: [{ name: "owner", type: "string" }],
+      userFields: [{ name: "email" }],
+    });
+    assert.equal(checked.valid, false);
+    assert.equal(checked.diagnostics[0].severity, "error");
+    assert.equal(calls[0].url, "http://x/api/v1/rules/check");
+    assert.equal(calls[0].init.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+      expr: "@record.owner ==",
+      record: true,
+      fields: [{ name: "owner", type: "string" }],
+      userFields: [{ name: "email" }],
+    });
+  });
+});
+
+describe("realtime channel list", () => {
+  it("gets the channel list", async () => {
+    const { fetchImpl, calls } = mockFetch(() => jsonResponse(200, envelope(200, [{ name: "room", subscribers: 2 }])));
+    const mb = new MantisBase("http://x", { fetch: fetchImpl, authStore: new BaseAuthStore() });
+    const channels = await mb.realtime.listChannels();
+    assert.equal(channels[0].subscribers, 2);
+    assert.equal(calls[0].url, "http://x/api/v1/realtime/channels");
+    assert.equal(calls[0].init.method, "GET");
+  });
+});
+
 describe("files", () => {
   it("builds file URLs and sends catalog requests", async () => {
     const { fetchImpl, calls } = mockFetch((url) => {

@@ -41,6 +41,11 @@ await mb.realtime.createChannel({ name: "room", subscribe: "public" });
 mb.realtime.subscribe("ch:room", (e) => console.log(e));
 await mb.realtime.publish("room", { text: "hello" });
 
+// Admin only
+const channels = await mb.realtime.listChannels();
+const check = await mb.schemas.checkRule("@auth.id == @req.body.owner");
+const keys = await mb.auth("users").listApiKeys({ user_id: "USER_ID" });
+
 const settings = await mb.settings.get();
 await mb.settings.setValue("orgName", settings.orgName);
 

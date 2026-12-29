@@ -7,7 +7,11 @@ import type {
   EntityListPage,
   EntityRecord,
   HealthResponse,
+  ListApiKeysOptions,
   ListOptions,
+  RealtimeChannel,
+  RuleCheckOptions,
+  RuleCheckResult,
   SendOptions,
 } from "./types.js";
 
@@ -450,10 +454,12 @@ export class AuthService {
     }
   }
 
-  listApiKeys() {
-    return this.client.request("GET", `/auth/${this.entity()}/api-keys`);
+  /** Admins see every key for the entity, or one user's with `user_id`. Other callers see only their own. */
+  listApiKeys(opts: ListApiKeysOptions = {}) {
+    return this.client.request("GET", `/auth/${this.entity()}/api-keys`, { query: { user_id: opts.user_id } });
   }
 
+  /** Admins must pass `user_id` for an existing user of the entity. Other callers create keys only for themselves. */
   createApiKey(body: Record<string, unknown>) {
     return this.client.request("POST", `/auth/${this.entity()}/api-keys`, { body });
   }
@@ -645,6 +651,10 @@ export class SchemaService {
   delete(nameOrId: string) {
     return this.client.request("DELETE", `/schemas/${nameOrId}`);
   }
+  /** Check a custom access rule expression. Admin only. Invalid expressions resolve with `valid: false`. */
+  checkRule(expr: string, opts: RuleCheckOptions = {}) {
+    return this.client.request<RuleCheckResult>("POST", "/rules/check", { body: { ...opts, expr } });
+  }
 }
 
 export class FileService {
@@ -682,6 +692,10 @@ export class RealtimeService {
   }
   unsubscribe(topic?: string) {
     this.client.unsubscribe(topic);
+  }
+  /** List every in-memory channel with its owner, modes, and subscriber count. Admin only. */
+  listChannels() {
+    return this.client.request<RealtimeChannel[]>("GET", "/realtime/channels");
   }
   createChannel(body: Record<string, unknown>) {
     return this.client.request("POST", "/realtime/channels", { body });

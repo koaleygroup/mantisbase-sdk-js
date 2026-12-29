@@ -188,6 +188,8 @@ test("remaining public methods surface HTTP failures", async () => {
     () => mb.schemas.create({ name: "posts" }),
     () => mb.schemas.update("posts", {}),
     () => mb.schemas.delete("posts"),
+    () => mb.schemas.checkRule("@auth.id != null"),
+    () => mb.realtime.listChannels(),
     () => mb.files.get("posts", "a.png"),
     () => mb.files.patchRules("posts", "a.png", {}),
     () => mb.files.listCustom(),

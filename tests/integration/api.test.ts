@@ -3,6 +3,12 @@ import { after, before, describe, it } from "node:test";
 import { BaseAuthStore, MantisBase } from "../../src/index.ts";
 import { startHarness, type Harness } from "./harness.ts";
 
+/** Older server releases answer 404 or 405 for routes they do not have. */
+function routeMissing(err: unknown): boolean {
+  const status = (err as { status?: number }).status;
+  return status === 404 || status === 405;
+}
+
 describe("integration", { timeout: 180000 }, () => {
   let h: Harness;
   let mb: MantisBase;
@@ -187,6 +193,54 @@ describe("integration", { timeout: 180000 }, () => {
     }
     assert.match(JSON.stringify(messages), /hello-channel/);
     await mb.closeRealtime();
+  });
+
+  it("lists channels as an admin", async (t) => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    await mb.realtime.createChannel({ name: "listed", publish: "owner", subscribe: "public" });
+    try {
+      const channels = await mb.realtime.listChannels();
+      const listed = channels.find((c) => c.name === "listed");
+      assert.equal(listed?.topic, "ch:listed");
+      assert.equal(listed?.publish, "owner");
+      assert.equal(listed?.subscribers, 0);
+    } catch (err) {
+      if (!routeMissing(err)) throw err;
+      t.skip("channel listing is not available on this server");
+    } finally {
+      await mb.realtime.deleteChannel("listed");
+    }
+  });
+
+  it("checks access rule expressions", async (t) => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    try {
+      const good = await mb.schemas.checkRule("@auth.id == @req.body.owner", { fields: [{ name: "owner", type: "string" }] });
+      assert.equal(good.valid, true);
+      assert.ok(good.catalog.length > 0);
+      const bad = await mb.schemas.checkRule("@auth.id ==");
+      assert.equal(bad.valid, false);
+      assert.ok(bad.diagnostics.some((d) => d.severity === "error"));
+    } catch (err) {
+      if (!routeMissing(err)) throw err;
+      t.skip("rule checks are not available on this server");
+    }
+  });
+
+  it("filters entity api keys by user as an admin", async (t) => {
+    if (!mb.authStore.token) await mb.admins.login(h.adminEmail, h.adminPassword);
+    const first = await mb.entity("users").create({ email: "keys-1@example.com", password: "user-pass-1", name: "K1" });
+    const second = await mb.entity("users").create({ email: "keys-2@example.com", password: "user-pass-1", name: "K2" });
+    const created = (await mb.auth("users").createApiKey({ user_id: first.id, label: "sdk" }).catch(() => null)) as { user_id?: string } | null;
+    if (created?.user_id !== first.id) {
+      t.skip("admin-managed user keys are not available on this server");
+      return;
+    }
+    await mb.auth("users").createApiKey({ user_id: second.id, label: "sdk" });
+    const keys = (await mb.auth("users").listApiKeys({ user_id: String(first.id) })) as Array<{ user_id: string }>;
+    assert.deepEqual(keys.map((k) => k.user_id), [first.id]);
+    const all = (await mb.auth("users").listApiKeys()) as Array<{ user_id: string }>;
+    assert.ok(all.some((k) => k.user_id === second.id));
   });
 
   it("creates, updates, and deletes an admin", async () => {
